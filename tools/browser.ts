@@ -1,60 +1,149 @@
+
 import { tool } from "@langchain/core/tools";
-import { type Page } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 import { z } from "zod";
 
+export function createPlaywrightTools() {
+    let browser: Browser | null = null;
+    let page: Page | null = null;
 
-export function createPlaywrightTools(page: Page) {
-  const navigate = tool(
-    async ({ url }) => {
-      await page.goto(url, { waitUntil: "domcontentloaded" });
-      return `Navigated to ${page.url()} | Title: ${await page.title()}`;
-    },
-    {
-      name: "navigate",
-      description: "Open a URL in the browser.",
-      schema: z.object({ url: z.string().url() }),
-    }
-  );
+    const openBrowser = tool(
+        async () => {
+            if (page && !page.isClosed()) {
+                return `Browser is already ready.
+Current URL: ${page.url()}`;
+            }
 
-  const clickElement = tool(
-    async ({ selector }) => {
-      await page.locator(selector).first().click({ timeout: 5000 });
-      return `Clicked element matching: ${selector}`;
-    },
-    {
-      name: "click_element",
-      description: "Click an element using a CSS or Playwright text selector (e.g., 'text=Sign In').",
-      schema: z.object({ selector: z.string() }),
-    }
-  );
+            console.log("Connecting to your personal Chrome...");
 
-  const fillInput = tool(
-    async ({ selector, value }) => {
-      await page.locator(selector).first().fill(value);
-      return `Filled ${selector} with "${value}"`;
-    },
-    {
-      name: "fill_input",
-      description: "Type text into an input field.",
-      schema: z.object({
-        selector: z.string(),
-        value: z.string(),
-      }),
-    }
-  );
+            browser = await chromium.connectOverCDP(
+                "extension://chrome",
+                {
+                    timeout: 120_000,
+                    headers: {
+                        "x-playwright-extension-token":
+                            process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN!,
+                        "x-playwright-extension-client-name":
+                            "LangGraph AI Browser Agent",
+                    },
+                }
+            );
 
-  const getPageText = tool(
-    async () => {
-      const text = await page.innerText("body");
-      // Truncate to avoid blowing up Gemini's context window
-      return text.slice(0, 8000);
-    },
-    {
-      name: "get_page_text",
-      description: "Read visible text on the current webpage.",
-      schema: z.object({}),
-    }
-  );
+            const context = browser.contexts()[0];
 
-  return [navigate, clickElement, fillInput, getPageText];
+            if (!context) {
+                throw new Error("No Chrome context available");
+            }
+
+            page = await context.newPage();
+
+            console.log("New Chrome tab created!");
+
+            return `Successfully connected to personal Chrome.
+A new tab is ready.
+Current URL: ${page.url()}`;
+        },
+        {
+            name: "open_browser",
+            description:
+                "Connect to the user's personal Chrome and open a new tab. Call this before any browser operation.",
+            schema: z.object({}),
+        }
+    );
+
+    const navigate = tool(
+        async ({ url }) => {
+            if (!page || page.isClosed()) {
+                return "Browser not ready. Call open_browser first.";
+            }
+
+            await page.goto(url, {
+                waitUntil: "domcontentloaded",
+                timeout: 30000,
+            });
+
+            return `Navigated to ${page.url()}
+Title: ${await page.title()}`;
+        },
+        {
+            name: "navigate",
+            description:
+                "Navigate the currently connected Chrome tab to a URL.",
+            schema: z.object({
+                url: z.string().url(),
+            }),
+        }
+    );
+
+    const clickElement = tool(
+        async ({ selector }) => {
+            if (!page || page.isClosed()) {
+                return "Browser not ready. Call open_browser first.";
+            }
+
+            await page.locator(selector).first().click({
+                timeout: 10000,
+            });
+
+            return `Clicked element: ${selector}`;
+        },
+        {
+            name: "click_element",
+            description:
+                "Click an element on the current webpage using CSS or Playwright selectors.",
+            schema: z.object({
+                selector: z.string(),
+            }),
+        }
+    );
+
+    const fillInput = tool(
+        async ({ selector, value }) => {
+            if (!page || page.isClosed()) {
+                return "Browser not ready. Call open_browser first.";
+            }
+
+            await page.locator(selector).first().fill(value, {
+                timeout: 10000,
+            });
+
+            return `Filled ${selector} with "${value}"`;
+        },
+        {
+            name: "fill_input",
+            description:
+                "Fill an input field on the current webpage.",
+            schema: z.object({
+                selector: z.string(),
+                value: z.string(),
+            }),
+        }
+    );
+
+    const getPageText = tool(
+        async () => {
+            if (!page || page.isClosed()) {
+                return "Browser not ready. Call open_browser first.";
+            }
+
+            const text = await page.locator("body").innerText();
+
+            return text.slice(0, 8000);
+        },
+        {
+            name: "get_page_text",
+            description:
+                "Extract visible text from the currently open webpage.",
+            schema: z.object({}),
+        }
+    );
+
+    return [
+        openBrowser,
+        navigate,
+        clickElement,
+        fillInput,
+        getPageText,
+    ];
 }
+
