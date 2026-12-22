@@ -15,12 +15,20 @@ import {
 } from "@langchain/langgraph";
 import { z } from "zod";
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from "langchain";
+import { runTerminalCommand } from "./tools/terminal.ts";
 
 config();
 
 const model = new ChatGoogle("gemini-2.5-flash");
 
-const tools = createPlaywrightTools();
+//Combine all tool
+function agentTools(){
+    const browserTools = createPlaywrightTools();
+    const cmdTools = runTerminalCommand;
+    return [...browserTools, cmdTools]
+}
+
+const tools = agentTools();
 const toolsByName = Object.fromEntries(
     tools.map((tool) => [tool.name, tool])
 );
