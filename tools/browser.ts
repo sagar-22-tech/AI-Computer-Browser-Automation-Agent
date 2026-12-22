@@ -138,22 +138,64 @@ Title: ${await page.title()}`;
         }
     );
     const pressKey = tool(
-  async ({ key }) => {
-    if (!page || page.isClosed()) {
-      return "Browser not ready. Call open_browser first.";
-    }
+        async ({ key }) => {
+            if (!page || page.isClosed()) {
+                return "Browser not ready. Call open_browser first.";
+            }
 
-    await page.keyboard.press(key);
-    return `Pressed key: ${key}`;
-  },
-  {
-    name: "press_key",
-    description: "Press a keyboard key on the current page (e.g., Enter, Escape, ArrowUp).",
-    schema: z.object({
-      key: z.string(),
-    }),
-  }
-);
+            await page.keyboard.press(key);
+            return `Pressed key: ${key}`;
+        },
+        {
+            name: "press_key",
+            description: "Press a keyboard key on the current page (e.g., Enter, Escape, ArrowUp).",
+            schema: z.object({
+                key: z.string(),
+            }),
+        }
+    );
+    const typeAndSendTool = tool(
+        async ({ selector, text, pressEnter = true }) => {
+            const activePage = page;
+            if (!activePage || activePage.isClosed()) {
+                return "Browser not ready. Call open_browser first.";
+            }
+
+            const locator = activePage.locator(selector).first();
+            await locator.waitFor({ state: "visible", timeout: 10000 });
+            await locator.click();
+            await locator.fill(text);
+            if (pressEnter) {
+                await locator.press("Enter");
+            }
+            return `Typed "${text}" into ${selector}${pressEnter ? " and pressed Enter" : ""}.`;
+        },
+        {
+            name: "type_text",
+            description:
+                "Types text into an input or textarea on the current webpage and optionally presses Enter. " +
+                "For ChatGPT, the prompt input selector is usually '#prompt-textarea'.",
+            schema: z.object({
+                selector: z.string().describe("CSS selector for the input/textarea"),
+                text: z.string().describe("Text to type"),
+                pressEnter: z.boolean().optional().default(true),
+            }),
+        }
+    );
+
+    const waitTool = tool(
+        async ({ seconds }) => {
+            await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+            return `Waited ${seconds} seconds.`;
+        },
+        {
+            name: "wait_seconds",
+            description: "Waits for the specified number of seconds (e.g., to let a page or response load).",
+            schema: z.object({
+                seconds: z.number().min(1).max(60),
+            }),
+        }
+    );
 
     return [
         openBrowser,
@@ -161,7 +203,9 @@ Title: ${await page.title()}`;
         clickElement,
         fillInput,
         getPageText,
-        pressKey
+        pressKey,
+        typeAndSendTool,
+        waitTool
     ];
 }
 

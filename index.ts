@@ -21,11 +21,11 @@ config();
 
 const model = new ChatGoogle("gemini-2.5-flash");
 
-//Combine all tool
-function agentTools(){
+// Combine all tools
+function agentTools() {
     const browserTools = createPlaywrightTools();
     const cmdTools = runTerminalCommand;
-    return [...browserTools, cmdTools]
+    return [...browserTools, cmdTools];
 }
 
 const tools = agentTools();
@@ -48,7 +48,11 @@ const llmCall: GraphNode<typeof MessageState> = async (state) => {
         messages: [
             await modelWithTools.invoke([
                 new SystemMessage(
-                    "You are a helpful multitask agent. You can open browser in this system and use all functionalities of browser."
+                    "You are a helpful multitask agent running on Linux. " +
+                    "You can control a web browser using the provided browser tools, and run local terminal commands via `run_terminal_command`. " +
+                    "Never use osascript (this is Linux, not macOS). " +
+                    "Never simulate, fake, or mock an action with a script if the real action fails. " +
+                    "If you lack a tool (such as clicking or typing) to complete a task, tell the user honestly what is missing."
                 ),
                 ...state.messages,
             ]),
@@ -66,11 +70,13 @@ const toolNode: GraphNode<typeof MessageState> = async (state) => {
     const result: ToolMessage[] = [];
     for (const toolCall of lastMessage.tool_calls ?? []) {
         const selectedTool = toolsByName[toolCall.name];
+        console.log(`[tool] ${toolCall.name}`, JSON.stringify(toolCall.args));
+
         if (!selectedTool) {
             result.push(
                 new ToolMessage({
                     tool_call_id: toolCall.id ?? "",
-                    content: `Unknown tool: ${toolCall.name}`,
+                    content: `Unknown tool: ${toolCall.name}. Do not call this tool again.`,
                 })
             );
             continue;
@@ -78,15 +84,31 @@ const toolNode: GraphNode<typeof MessageState> = async (state) => {
 
         try {
             const observation = await (
-                selectedTool as { invoke(input: unknown): Promise<ToolMessage> }
+                selectedTool as { invoke(input: unknown): Promise<unknown> }
             ).invoke(toolCall);
-            result.push(observation);
+
+            let toolMessage: ToolMessage;
+            if (observation instanceof ToolMessage) {
+                toolMessage = observation;
+            } else {
+                toolMessage = new ToolMessage({
+                    tool_call_id: toolCall.id ?? "",
+                    content:
+                        typeof observation === "string"
+                            ? observation
+                            : JSON.stringify(observation),
+                });
+            }
+
+            console.log(`[tool result] ${toolCall.name}:`, toolMessage.content);
+            result.push(toolMessage);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
+            console.error(`[tool error] ${toolCall.name}:`, message);
             result.push(
                 new ToolMessage({
                     tool_call_id: toolCall.id ?? "",
-                    content: `Tool "${toolCall.name}" failed: ${message}. Try a different selector or approach.`,
+                    content: `Tool "${toolCall.name}" failed: ${message}. Do not retry the exact same action. If you have already failed twice on this step, stop and report the error to the user.`,
                 })
             );
         }
@@ -122,6 +144,7 @@ const agent = new StateGraph(MessageState)
 
 const threadConfig = {
     configurable: { thread_id: "browser-session-1" },
+    recursionLimit: 50,
 };
 
 while (true) {
