@@ -137,6 +137,23 @@ Title: ${await page.title()}`;
             schema: z.object({}),
         }
     );
+    const pressKey = tool(
+  async ({ key }) => {
+    if (!page || page.isClosed()) {
+      return "Browser not ready. Call open_browser first.";
+    }
+
+    await page.keyboard.press(key);
+    return `Pressed key: ${key}`;
+  },
+  {
+    name: "press_key",
+    description: "Press a keyboard key on the current page (e.g., Enter, Escape, ArrowUp).",
+    schema: z.object({
+      key: z.string(),
+    }),
+  }
+);
 
     return [
         openBrowser,
@@ -144,6 +161,7 @@ Title: ${await page.title()}`;
         clickElement,
         fillInput,
         getPageText,
+        pressKey
     ];
 }
 

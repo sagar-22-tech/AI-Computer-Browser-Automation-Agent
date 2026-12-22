@@ -1,54 +1,141 @@
-
 import { ChatGoogle } from "@langchain/google";
 import { createPlaywrightTools } from "./tools/browser.ts";
 import { getUserInput } from "./tools/user_input.ts";
-import { createReactAgent } from "@langchain/langgraph/prebuilt";
 import { config } from "dotenv";
+import {
+    MessagesValue,
+    ReducedValue,
+    StateSchema,
+    type ConditionalEdgeRouter,
+    type GraphNode,
+    END,
+    StateGraph,
+    START,
+    MemorySaver,
+} from "@langchain/langgraph";
+import { z } from "zod";
+import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from "langchain";
 
 config();
 
-async function main() {
-    const llm = new ChatGoogle("gemini-2.5-flash");
+const model = new ChatGoogle("gemini-2.5-flash");
 
-    const tools = createPlaywrightTools();
+const tools = createPlaywrightTools();
+const toolsByName = Object.fromEntries(
+    tools.map((tool) => [tool.name, tool])
+);
+const Tools = Object.values(toolsByName);
+const modelWithTools = model.bindTools(Tools);
 
-    const agent = createReactAgent({
-        llm,
-        tools,
-    });
+const MessageState = new StateSchema({
+    messages: MessagesValue,
+    llmCalls: new ReducedValue(
+        z.number().default(0),
+        { reducer: (x, y) => x + y }
+    ),
+});
 
-    const query = await getUserInput();
-
-    const result = await agent.invoke({
+const llmCall: GraphNode<typeof MessageState> = async (state) => {
+    return {
         messages: [
-            {
-                role: "user",
-                content: `
-You are an AI browser automation agent.
-
-When a task requires browser interaction:
-1. Call open_browser first.
-2. Use navigate to open the required website.
-3. Use get_page_text to inspect the page.
-4. Use click_element and fill_input to interact.
-5. Verify the result before finishing.
-
-User task: ${query}
-`,
-            },
+            await modelWithTools.invoke([
+                new SystemMessage(
+                    "You are a helpful multitask agent. You can open browser in this system and use all functionalities of browser."
+                ),
+                ...state.messages,
+            ]),
         ],
-    });
+        llmCalls: 1,
+    };
+};
 
-    console.log("\n--- AGENT TRACE ---");
+const toolNode: GraphNode<typeof MessageState> = async (state) => {
+    const lastMessage = state.messages.at(-1);
+    if (lastMessage == null || !AIMessage.isInstance(lastMessage)) {
+        return { messages: [] };
+    }
 
-    for (const message of result.messages) {
-        console.log("Type:", message.getType());
-        console.log("Content:", message.content);
+    const result: ToolMessage[] = [];
+    for (const toolCall of lastMessage.tool_calls ?? []) {
+        const selectedTool = toolsByName[toolCall.name];
+        if (!selectedTool) {
+            result.push(
+                new ToolMessage({
+                    tool_call_id: toolCall.id ?? "",
+                    content: `Unknown tool: ${toolCall.name}`,
+                })
+            );
+            continue;
+        }
 
-        if ("tool_calls" in message) {
-            console.log("Tool calls:", message.tool_calls);
+        try {
+            const observation = await (
+                selectedTool as { invoke(input: unknown): Promise<ToolMessage> }
+            ).invoke(toolCall);
+            result.push(observation);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            result.push(
+                new ToolMessage({
+                    tool_call_id: toolCall.id ?? "",
+                    content: `Tool "${toolCall.name}" failed: ${message}. Try a different selector or approach.`,
+                })
+            );
         }
     }
-}
+    return { messages: result };
+};
 
-main().catch(console.error);
+const shouldContinue: ConditionalEdgeRouter<{
+    InputSchema: typeof MessageState;
+    Nodes: "toolNode";
+}> = (state) => {
+    const lastMessage = state.messages.at(-1);
+    if (!lastMessage || !AIMessage.isInstance(lastMessage)) {
+        return END;
+    }
+
+    if (lastMessage.tool_calls?.length) {
+        return "toolNode";
+    }
+
+    return END;
+};
+
+const checkpointer = new MemorySaver();
+
+const agent = new StateGraph(MessageState)
+    .addNode("llmCall", llmCall)
+    .addNode("toolNode", toolNode)
+    .addEdge(START, "llmCall")
+    .addConditionalEdges("llmCall", shouldContinue, ["toolNode", END])
+    .addEdge("toolNode", "llmCall")
+    .compile({ checkpointer });
+
+const threadConfig = {
+    configurable: { thread_id: "browser-session-1" },
+};
+
+while (true) {
+    const query: string = await getUserInput();
+    const normalized = query.trim().toLowerCase();
+
+    if (normalized === "exit" || normalized === "quit") {
+        console.log("Exiting agent...");
+        break;
+    }
+
+    if (!normalized) {
+        continue;
+    }
+
+    const result = await agent.invoke(
+        { messages: [new HumanMessage(query)] },
+        threadConfig
+    );
+
+    const lastMessage = result.messages.at(-1);
+    if (lastMessage) {
+        console.log(`\n[AI]: ${lastMessage.text}\n`);
+    }
+}
