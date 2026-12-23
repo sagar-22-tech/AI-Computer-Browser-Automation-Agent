@@ -144,7 +144,7 @@ const agent = new StateGraph(MessageState)
 
 const threadConfig = {
     configurable: { thread_id: "browser-session-1" },
-    recursionLimit: 50,
+    recursionLimit: 100,
 };
 
 while (true) {
